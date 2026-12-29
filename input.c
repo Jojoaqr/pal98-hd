@@ -787,6 +787,108 @@ PAL_MouseEventFilter(
 #endif
 }
 
+
+#if PAL_HAS_JOYSTICKS
+//
+// 手柄八方向移动（2026-12-26）：地图是菱形格，原版只有四个斜向
+// （kDirNorth=↗ kDirEast=↘ kDirSouth=↙ kDirWest=↖，一步屏幕位移 (±16,±8)）。
+// 摇杆/十字键给的是屏幕方向（推左=往屏幕左），这里把想要的屏幕方向
+// 用相邻两个斜步按比例交替拼出来：推右 = ↗↘↗↘…，推上 = ↖↗↖↗…，
+// 斜推就以对应斜步为主。交替用误差累积（类似 Bresenham），
+// 每走一步（PAL_UpdateParty 每逻辑帧调 PAL_JoystickSteerStep）选一次，
+// 节奏和步帧一致，不会每渲染帧乱跳。撞墙时改走相邻的另一个斜步沿墙滑。
+//
+static float s_flJoyX = 0.0f, s_flJoyY = 0.0f;   // 左摇杆模拟量（-1..1，右/下为正）
+static int   s_iHatX = 0, s_iHatY = 0;           // 十字键（-1/0/1）
+static BOOL  s_fJoySteering = FALSE;             // 摇杆/十字键正接管方向
+static float s_flSteerErrX = 0.0f, s_flSteerErrY = 0.0f;  // 想要的位移 - 实际走的位移（屏幕像素）
+static int   s_iSteerKey = 0;                    // 当前主方向对应的菜单方向键
+
+// 四个斜步的屏幕位移，下标即 PALDIRECTION（South, West, North, East）
+static const int s_rgSteerDX[4] = { -16, -16, 16, 16 };
+static const int s_rgSteerDY[4] = {   8,  -8, -8,  8 };
+
+static VOID
+PAL_JoystickSteerPair(
+   float x, float y, int *pa, int *pb
+)
+/*++
+  想要的屏幕方向夹在哪两个相邻斜步之间：横向为主取左右一侧的上下两个，
+  纵向为主取上下一侧的左右两个（和 play.c PAL_ClickMoveSlide 的映射一致）。
+--*/
+{
+   // 斜步本身是 ±26.6 度，分界取 tan(26.6°)=0.5：比斜步还陡就归上下一对
+   if (SDL_fabsf(y) <= SDL_fabsf(x) * 0.5f)
+   {
+      *pa = (x > 0) ? kDirNorth : kDirWest;
+      *pb = (x > 0) ? kDirEast : kDirSouth;
+   }
+   else
+   {
+      *pa = (y > 0) ? kDirSouth : kDirWest;
+      *pb = (y > 0) ? kDirEast : kDirNorth;
+   }
+}
+
+VOID
+PAL_JoystickSteerStep(
+   VOID
+)
+/*++
+  每走一步前调用（scene.c PAL_UpdateParty 开头）：按误差累积在相邻两个
+  斜步里选这一步的方向，撞墙则换另一个沿墙滑；两个都堵就保持原选
+  （人物朝向照常更新，和原版顶墙一致）。
+--*/
+{
+   float x, y, len, ex, ey, da, db;
+   int a, b, dir, alt, xSource, ySource;
+
+   if (!s_fJoySteering || gpGlobals == NULL || gpGlobals->fInBattle) return;
+   x = g_InputState.flSteerX;
+   y = g_InputState.flSteerY;
+   len = SDL_sqrtf(x * x + y * y);
+   if (len < 0.01f) return;
+   x /= len;
+   y /= len;
+
+   PAL_JoystickSteerPair(x, y, &a, &b);
+   s_flSteerErrX += x * 16.0f;
+   s_flSteerErrY += y * 16.0f;
+   ex = s_flSteerErrX; ey = s_flSteerErrY;
+   da = (ex - s_rgSteerDX[a]) * (ex - s_rgSteerDX[a]) + (ey - s_rgSteerDY[a]) * (ey - s_rgSteerDY[a]);
+   db = (ex - s_rgSteerDX[b]) * (ex - s_rgSteerDX[b]) + (ey - s_rgSteerDY[b]) * (ey - s_rgSteerDY[b]);
+   dir = (da <= db) ? a : b;
+   alt = (dir == a) ? b : a;
+
+   if (!gCheat.fNoClip)
+   {
+      xSource = PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset);
+      ySource = PAL_Y(gpGlobals->viewport) + PAL_Y(gpGlobals->partyoffset);
+      if (PAL_CheckObstacleWithRange(PAL_XY(xSource + s_rgSteerDX[dir], ySource + s_rgSteerDY[dir]), TRUE, 0, TRUE) &&
+          !PAL_CheckObstacleWithRange(PAL_XY(xSource + s_rgSteerDX[alt], ySource + s_rgSteerDY[alt]), TRUE, 0, TRUE))
+      {
+         dir = alt;   // 撞墙：沿墙滑一步，误差按实际走的扣，之后会自动补回来
+      }
+   }
+
+   s_flSteerErrX -= s_rgSteerDX[dir];
+   s_flSteerErrY -= s_rgSteerDY[dir];
+   // 误差别无限累积（顶墙/换方向时），钳在两步以内
+   s_flSteerErrX = SDL_clamp(s_flSteerErrX, -32.0f, 32.0f);
+   s_flSteerErrY = SDL_clamp(s_flSteerErrY, -32.0f, 32.0f);
+
+   g_InputState.prevdir = g_InputState.dir;
+   g_InputState.dir = (PALDIRECTION)dir;
+}
+#else
+VOID
+PAL_JoystickSteerStep(
+   VOID
+)
+{
+}
+#endif
+
 static VOID
 PAL_JoystickEventFilter(
    const SDL_Event       *lpEvent
@@ -817,81 +919,29 @@ PAL_JoystickEventFilter(
 #endif
    case SDL_JOYAXISMOTION:
       //
-      // Moved an axis on joystick
+      // 左摇杆模拟量（轴0/1）；axisX/axisY 二值化保留给旧代码参考
       //
       g_InputState.joystickNeedUpdate = TRUE;
-      switch (lpEvent->jaxis.axis)
+      if (lpEvent->jaxis.axis == 0)
       {
-      case 0:
-         //
-         // X axis
-         //
-         if (lpEvent->jaxis.value > 3200)
-         {
-            g_InputState.axisX = 1;
-         }
-         else if (lpEvent->jaxis.value < -3200)
-         {
-            g_InputState.axisX = -1;
-         }
-         else
-         {
-            g_InputState.axisX = 0;
-         }
-         break;
-
-      case 1:
-         //
-         // Y axis
-         //
-         if (lpEvent->jaxis.value > 3200)
-         {
-            g_InputState.axisY = 1;
-         }
-         else if (lpEvent->jaxis.value < -3200)
-         {
-            g_InputState.axisY = -1;
-         }
-         else
-         {
-            g_InputState.axisY = 0;
-         }
-         break;
+         s_flJoyX = lpEvent->jaxis.value / 32767.0f;
+         g_InputState.axisX = (lpEvent->jaxis.value > 3200) ? 1 : (lpEvent->jaxis.value < -3200) ? -1 : 0;
+      }
+      else if (lpEvent->jaxis.axis == 1)
+      {
+         s_flJoyY = lpEvent->jaxis.value / 32767.0f;
+         g_InputState.axisY = (lpEvent->jaxis.value > 3200) ? 1 : (lpEvent->jaxis.value < -3200) ? -1 : 0;
       }
       break;
 
    case SDL_JOYHATMOTION:
-   {
-       static int lastKeyMask = 0;
-       int newKeyMask = 0;
-
-       switch (lpEvent->jhat.value)
-       {
-       case SDL_HAT_LEFT:       newKeyMask = kKeyLeft; break;
-       case SDL_HAT_LEFTUP:     newKeyMask = kKeyLeft | kKeyUp; break;
-       case SDL_HAT_UP:         newKeyMask = kKeyUp; break;
-       case SDL_HAT_RIGHTUP:    newKeyMask = kKeyRight | kKeyUp; break;
-       case SDL_HAT_RIGHT:      newKeyMask = kKeyRight; break;
-       case SDL_HAT_RIGHTDOWN:  newKeyMask = kKeyRight | kKeyDown; break;
-       case SDL_HAT_DOWN:       newKeyMask = kKeyDown; break;
-       case SDL_HAT_LEFTDOWN:   newKeyMask = kKeyLeft | kKeyDown; break;
-       case SDL_HAT_CENTERED:   newKeyMask = 0; break;
-       }
-
-       int releaseMask = lastKeyMask & ~newKeyMask;
-       int pressMask = newKeyMask & ~lastKeyMask;
-
-       static const int keys[] = { kKeyUp, kKeyDown, kKeyLeft, kKeyRight };
-       for (int i = 0; i < 4; i++) {
-           if (releaseMask & keys[i]) PAL_KeyUp(keys[i]);
-           if (pressMask & keys[i])   PAL_KeyDown(keys[i], FALSE);
-       }
-
-       lastKeyMask = newKeyMask;
-
-       g_InputState.prevdir = g_InputState.dir;
-       break;
-   }
+      //
+      // 十字键：单按=屏幕横/纵向（交替斜步），斜按=斜向，和摇杆同一套八方向
+      //
+      g_InputState.joystickNeedUpdate = TRUE;
+      s_iHatX = (lpEvent->jhat.value & SDL_HAT_RIGHT) ? 1 : (lpEvent->jhat.value & SDL_HAT_LEFT) ? -1 : 0;
+      s_iHatY = (lpEvent->jhat.value & SDL_HAT_DOWN) ? 1 : (lpEvent->jhat.value & SDL_HAT_UP) ? -1 : 0;
+      break;
 
    case SDL_JOYBUTTONDOWN:
       //
@@ -920,61 +970,66 @@ VOID
 )
 /*++
  Purpose:
- 
- Poll & update joystick state.
- 
- Parameters:
- 
- None.
- 
- Return value:
- 
- None.
- 
- --*/
+
+   把摇杆/十字键的屏幕方向写进 g_InputState（fSteer + 初始斜步方向），
+   具体的逐步交替在 PAL_JoystickSteerStep 里。菜单里用主方向发方向键。
+
+--*/
 {
-   static PALDIRECTION lastAxisDir = kDirUnknown;
-   int newDir = kDirUnknown;
+   float x = s_flJoyX, y = s_flJoyY;
+   float len = SDL_sqrtf(x * x + y * y);
+   int key, a, b;
 
-   static const int dirToKey[] = {
-      [kDirEast] = kKeyRight,
-      [kDirWest] = kKeyLeft,
-      [kDirSouth] = kKeyDown,
-      [kDirNorth] = kKeyUp
-   };
-
-   if( g_InputState.axisX == 1 && g_InputState.axisY >= 0 )
+   // 径向死区 0.35（回中 0.28 才松开，防抖）；摇杆没推时用十字键
+   if (len < (s_fJoySteering && s_iHatX == 0 && s_iHatY == 0 ? 0.28f : 0.35f))
    {
-      newDir = kDirEast;
-   }
-   else if( g_InputState.axisX == -1 && g_InputState.axisY <= 0 )
-   {
-      newDir = kDirWest;
-   }
-   else if( g_InputState.axisY == 1 && g_InputState.axisX <= 0 )
-   {
-      newDir = kDirSouth;
-   }
-   else if( g_InputState.axisY == -1 && g_InputState.axisX >= 0 )
-   {
-      newDir = kDirNorth;
+      x = (float)s_iHatX;
+      y = (float)s_iHatY;
+      len = SDL_sqrtf(x * x + y * y);
    }
 
-   if (newDir != lastAxisDir) {
-      if (lastAxisDir != kDirUnknown) {
-         g_InputState.dwKeyPress &= ~dirToKey[lastAxisDir];
+   if (len < 0.01f)
+   {
+      if (s_fJoySteering)
+      {
+         s_fJoySteering = FALSE;
+         s_iSteerKey = 0;
+         s_flSteerErrX = s_flSteerErrY = 0.0f;
+         g_InputState.fSteer = FALSE;
+         if (PAL_GetCurrDirection() == kDirUnknown)
+         {
+            g_InputState.prevdir = g_InputState.dir;
+            g_InputState.dir = kDirUnknown;
+         }
       }
-      if (newDir != kDirUnknown) {
-         g_InputState.dwKeyPress |= dirToKey[newDir];
-      }
+      return;
+   }
+
+   if (!s_fJoySteering)
+   {
+      s_fJoySteering = TRUE;
+      s_flSteerErrX = s_flSteerErrY = 0.0f;
+      s_iSteerKey = 0;
+   }
+   g_InputState.fSteer = TRUE;
+   g_InputState.flSteerX = x;
+   g_InputState.flSteerY = y;
+
+   // 菜单方向键：主方向变了才发一次（和键盘点按一致，不连发）
+   if (SDL_fabsf(x) >= SDL_fabsf(y))
+      key = (x > 0) ? kKeyRight : kKeyLeft;
+   else
+      key = (y > 0) ? kKeyDown : kKeyUp;
+   if (key != s_iSteerKey)
+   {
+      s_iSteerKey = key;
+      g_InputState.dwKeyPress |= key;
+      // 方向大变时清误差，免得先往旧方向补一步
+      s_flSteerErrX = s_flSteerErrY = 0.0f;
+      PAL_JoystickSteerPair(x, y, &a, &b);
       g_InputState.prevdir = g_InputState.dir;
-      g_InputState.dir = newDir;
-      lastAxisDir = newDir;
+      g_InputState.dir = (PALDIRECTION)a;
    }
-   // Uncomment to enable joystick hold-to-scroll in menus.
-   //else if (newDir != kDirUnknown) {
-   //   g_InputState.dwKeyPress |= dirToKey[newDir];
-   //}
 }
 
 #endif
@@ -1866,8 +1921,7 @@ PAL_ProcessEvent(
 #endif
    PAL_UpdateKeyboardState();
 #if PAL_HAS_JOYSTICKS
-   if(g_InputState.joystickNeedUpdate)
-      PAL_UpdateJoyStickState();
+   PAL_UpdateJoyStickState();
 #endif
 #if PAL_HAS_TOUCH
    PAL_TouchRepeatCheck();

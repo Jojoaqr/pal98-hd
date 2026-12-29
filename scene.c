@@ -1214,6 +1214,11 @@ PAL_UpdateParty(
    int              xSource, ySource, xTarget, yTarget, xOffset, yOffset, i;
 
    //
+   // 手柄八方向：这一步选哪个斜步（推左=往屏幕左，交替斜步拼横向）
+   //
+   PAL_JoystickSteerStep();
+
+   //
    // Has user pressed one of the arrow keys?
    //
    if (g_InputState.dir != kDirUnknown)
@@ -1228,6 +1233,20 @@ PAL_UpdateParty(
       yTarget = ySource + yOffset;
 
       gpGlobals->wPartyDirection = g_InputState.dir;
+      //
+      // 手柄八方向横/纵走时移动在两个斜步间交替，朝向固定选主方向那一面，
+      // 不随交替步来回翻（素材只有四朝向）
+      //
+      if (g_InputState.fSteer)
+      {
+         float ax = g_InputState.flSteerX, ay = g_InputState.flSteerY;
+         if (ax < 0) ax = -ax;
+         if (ay < 0) ay = -ay;
+         if (ax >= ay * 2.0f)
+            gpGlobals->wPartyDirection = (g_InputState.flSteerX > 0) ? kDirEast : kDirWest;
+         else if (ay >= ax * 2.0f)
+            gpGlobals->wPartyDirection = (g_InputState.flSteerY > 0) ? kDirSouth : kDirNorth;
+      }
 
       //
       // Check for obstacles on the destination location
