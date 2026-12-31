@@ -952,11 +952,11 @@ PAL_JoystickEventFilter(
       }
       else if (lpEvent->jaxis.axis == 1)
       {
-         // 诊断版：恢复 SDL 通例不取反（上推应为负、下推为正），
-         // 符号对不对看屏幕左上角 ay 原始值截图
+         // 2026-12-30 实测：此手柄 Y 轴与 SDL 通例相反（上推原始值为正），
+         // 归一化时取反，s_flJoyY 保持下为正；X 不动（左右实测正确）
          s_iRawAxisY = lpEvent->jaxis.value;
-         s_flJoyY = lpEvent->jaxis.value / 32767.0f;
-         g_InputState.axisY = (lpEvent->jaxis.value > 3200) ? 1 : (lpEvent->jaxis.value < -3200) ? -1 : 0;
+         s_flJoyY = -lpEvent->jaxis.value / 32767.0f;
+         g_InputState.axisY = (lpEvent->jaxis.value < -3200) ? 1 : (lpEvent->jaxis.value > 3200) ? -1 : 0;
       }
       break;
 
@@ -1012,9 +1012,9 @@ VOID
       s_iRawAxisX = SDL_GetJoystickAxis(g_pJoy, 0);
       s_iRawAxisY = SDL_GetJoystickAxis(g_pJoy, 1);
       s_flJoyX = s_iRawAxisX / 32767.0f;
-      s_flJoyY = s_iRawAxisY / 32767.0f;
+      s_flJoyY = -s_iRawAxisY / 32767.0f;   // Y 取反：实测上推原始值为正（见事件处理处）
       g_InputState.axisX = (s_iRawAxisX > 3200) ? 1 : (s_iRawAxisX < -3200) ? -1 : 0;
-      g_InputState.axisY = (s_iRawAxisY > 3200) ? 1 : (s_iRawAxisY < -3200) ? -1 : 0;
+      g_InputState.axisY = (s_iRawAxisY < -3200) ? 1 : (s_iRawAxisY > 3200) ? -1 : 0;
       if (SDL_GetNumJoystickHats(g_pJoy) > 0)
       {
          s_iRawHat = SDL_GetJoystickHat(g_pJoy, 0);
