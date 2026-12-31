@@ -1199,34 +1199,53 @@ PAL_UpdateParty(
    VOID
 )
 /*++
-   Purpose:
+  Purpose:
 
-     Update the location and walking gesture of all the party members.
+    Update the location and walking gesture of all the party members.
 
-   Parameters:
+  Parameters:
 
-     None.
+    None.
 
-   Return value:
+  Return value:
 
-     None.
+    None.
 
 --*/
 {
    int              xSource, ySource, xTarget, yTarget, xOffset, yOffset, i;
+   int              nSteps = 1, iStep;
+   BOOL             fMoved = FALSE;
 
    //
-   // 手柄八方向：这一步选哪个斜步（推左=往屏幕左，交替斜步拼横向）
+   // 手柄八方向纯横/纵（2026-12-31 流畅度）：原来每逻辑帧走一整斜步
+   // (16,8)，两个斜步逐帧交替，60 帧插帧把之字路径平滑画出来，看着
+   // 一卡一卡、左右摆。改成一帧内走两个半步 (8,4)+(8,4)：净位移是
+   // 直线横/纵，插帧 prev->cur 也是直线，平均速度和原来一致。
+   // 斜推和键盘仍一帧一整步。
    //
-   PAL_JoystickSteerStep();
-
-   //
-   // Has user pressed one of the arrow keys?
-   //
-   if (g_InputState.dir != kDirUnknown)
+   if (g_InputState.fSteer)
    {
-      xOffset = ((g_InputState.dir == kDirWest || g_InputState.dir == kDirSouth) ? -16 : 16);
-      yOffset = ((g_InputState.dir == kDirWest || g_InputState.dir == kDirNorth) ? -8 : 8);
+      float ax = g_InputState.flSteerX, ay = g_InputState.flSteerY;
+      if (ax < 0) ax = -ax;
+      if (ay < 0) ay = -ay;
+      if (ay <= ax * 0.4142f || ax <= ay * 0.4142f) nSteps = 2;
+   }
+
+   for (iStep = 0; iStep < nSteps; iStep++)
+   {
+      //
+      // 手柄八方向：这一步选哪个斜步（推左=往屏幕左，交替斜步拼横向）
+      //
+      PAL_JoystickSteerStep();
+
+      //
+      // Has user pressed one of the arrow keys?
+      //
+      if (g_InputState.dir == kDirUnknown) break;
+
+      xOffset = ((g_InputState.dir == kDirWest || g_InputState.dir == kDirSouth) ? -16 : 16) / nSteps;
+      yOffset = ((g_InputState.dir == kDirWest || g_InputState.dir == kDirNorth) ? -8 : 8) / nSteps;
 
       xSource = PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset);
       ySource = PAL_Y(gpGlobals->viewport) + PAL_Y(gpGlobals->partyoffset);
@@ -1253,50 +1272,48 @@ PAL_UpdateParty(
       //
       // Check for obstacles on the destination location
       //
-      //
       // 金手指「穿墙」（2026-12-12）：不看地图阻挡和人物，只守住地图边缘（和 PAL_CheckObstacleWithRange 的边缘判定一致）
       //
-      BOOL fBlocked;
-      if (gCheat.fNoClip)
       {
-         int bx = PAL_X(gpGlobals->partyoffset) / 32, by = PAL_Y(gpGlobals->partyoffset) / 16;
-         int tx = xTarget / 32, ty = yTarget / 16;
-         fBlocked = (tx < bx || tx >= 2048 / 32 - bx - 1 || ty < by || ty >= 2048 - by - 1);
-      }
-      else
-      {
-         fBlocked = PAL_CheckObstacleWithRange(PAL_XY(xTarget, yTarget), TRUE, 0, TRUE);
-      }
-      if (!fBlocked)
-      {
-         //
-         // Player will actually be moved. Store trail.
-         //
-         for (i = 3; i >= 0; i--)
+         BOOL fBlocked;
+         if (gCheat.fNoClip)
          {
-            gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
+            int bx = PAL_X(gpGlobals->partyoffset) / 32, by = PAL_Y(gpGlobals->partyoffset) / 16;
+            int tx = xTarget / 32, ty = yTarget / 16;
+            fBlocked = (tx < bx || tx >= 2048 / 32 - bx - 1 || ty < by || ty >= 2048 - by - 1);
          }
-
-         gpGlobals->rgTrail[0].wDirection = g_InputState.dir;
-         gpGlobals->rgTrail[0].x = xSource;
-         gpGlobals->rgTrail[0].y = ySource;
-
-         //
-         // Move the viewport
-         //
-         gpGlobals->viewport =
-            PAL_XY(PAL_X(gpGlobals->viewport) + xOffset, PAL_Y(gpGlobals->viewport) + yOffset);
-
-         //
-         // Update gestures
-         //
-         PAL_UpdatePartyGestures(TRUE);
-
-         return; // don't go further
+         else
+         {
+            fBlocked = PAL_CheckObstacleWithRange(PAL_XY(xTarget, yTarget), TRUE, 0, TRUE);
+         }
+         if (fBlocked) break;
       }
+
+      //
+      // Player will actually be moved. Store trail.
+      //
+      for (i = 3; i >= 0; i--)
+      {
+         gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
+      }
+
+      gpGlobals->rgTrail[0].wDirection = g_InputState.dir;
+      gpGlobals->rgTrail[0].x = xSource;
+      gpGlobals->rgTrail[0].y = ySource;
+
+      //
+      // Move the viewport
+      //
+      gpGlobals->viewport =
+         PAL_XY(PAL_X(gpGlobals->viewport) + xOffset, PAL_Y(gpGlobals->viewport) + yOffset);
+
+      fMoved = TRUE;
    }
 
-   PAL_UpdatePartyGestures(FALSE);
+   //
+   // Update gestures（走路动画一帧推进一次，半步不加速动画）
+   //
+   PAL_UpdatePartyGestures(fMoved);
 }
 
 VOID
