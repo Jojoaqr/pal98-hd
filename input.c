@@ -792,46 +792,50 @@ PAL_MouseEventFilter(
 //
 // 手柄八方向移动（2026-12-26）：地图是菱形格，原版只有四个斜向
 // （kDirNorth=↗ kDirEast=↘ kDirSouth=↙ kDirWest=↖，一步屏幕位移 (±16,±8)）。
-// 摇杆/十字键给的是屏幕方向（推左=往屏幕左），这里把想要的屏幕方向
-// 用相邻两个斜步按比例交替拼出来：推右 = ↗↘↗↘…，推上 = ↖↗↖↗…，
-// 斜推就以对应斜步为主。交替用误差累积（类似 Bresenham），
-// 每走一步（PAL_UpdateParty 每逻辑帧调 PAL_JoystickSteerStep）选一次，
-// 节奏和步帧一致，不会每渲染帧乱跳。撞墙时改走相邻的另一个斜步沿墙滑。
+// 摇杆/十字键给的是屏幕方向（推左=往屏幕左），地图四向在屏幕上是斜的，
+// 所以先把摇杆向量按屏幕八扇区量化（等距视角下相当于旋转 45° 对齐）：
+// 纯上=西+北交替、纯右=北+东交替、纯下=南+东交替、纯左=南+西交替，
+// 斜推（↗↘↙↖）直接对应地图北/东/南/西单步。每走一步
+// （PAL_UpdateParty 每逻辑帧调 PAL_JoystickSteerStep）选一次，纯横/纵
+// 严格一步一换，净位移就是屏幕横/纵向。撞墙不改走另一斜步（那会斜着
+// 漂移）；交替的下一步自然会试另一边，顶墙时半速沿墙走。
 //
 static float s_flJoyX = 0.0f, s_flJoyY = 0.0f;   // 左摇杆模拟量（-1..1，右/下为正）
 static int   s_iHatX = 0, s_iHatY = 0;           // 十字键（-1/0/1）
 static BOOL  s_fJoySteering = FALSE;             // 摇杆/十字键正接管方向
-static float s_flSteerErrX = 0.0f, s_flSteerErrY = 0.0f;  // 想要的位移 - 实际走的位移（屏幕像素）
+static int   s_iSteerSector = -1;                // 当前屏幕八扇区（0=右 1=右下 2=下 3=左下 4=左 5=左上 6=上 7=右上）
+static int   s_iSteerToggle = 0;                 // 纯横/纵时两个斜步的交替相位
 static int   s_iSteerKey = 0;                    // 当前主方向对应的菜单方向键
 // 诊断版（2026-12-30）：原始轮询值，屏幕左上角显示，用户截图判符号
 static int   s_iRawAxisX = 0, s_iRawAxisY = 0;   // SDL_GetJoystickAxis(0/1) 原始值
 static int   s_iRawHat = 0;                      // SDL_GetJoystickHat(0) 原始值
 static int   s_iSteerDir = -1;                   // 最近选步 dir（PALDIRECTION，-1=无）
 
-// 四个斜步的屏幕位移，下标即 PALDIRECTION（South, West, North, East）
-static const int s_rgSteerDX[4] = { -16, -16, 16, 16 };
-static const int s_rgSteerDY[4] = {   8,  -8, -8,  8 };
-
-static VOID
-PAL_JoystickSteerPair(
+static int
+PAL_JoystickScreenSector(
    float x, float y, int *pa, int *pb
 )
 /*++
-  想要的屏幕方向夹在哪两个相邻斜步之间：横向为主取左右一侧的上下两个，
-  纵向为主取上下一侧的左右两个（和 play.c PAL_ClickMoveSlide 的映射一致）。
+  屏幕八扇区量化：返回扇区号，pa/pb 为该扇区要走的地图方向
+  （纯横/纵两个交替，斜向 pa==pb 单步）。
+  分界 tan(22.5°)=0.4142：|y|<=0.4142|x| 纯横，|x|<=0.4142|y| 纯纵，其余斜向。
 --*/
 {
-   // 斜步本身是 ±26.6 度，分界取 tan(26.6°)=0.5：比斜步还陡就归上下一对
-   if (SDL_fabsf(y) <= SDL_fabsf(x) * 0.5f)
+   float ax = SDL_fabsf(x), ay = SDL_fabsf(y);
+   if (ay <= ax * 0.4142f)
    {
-      *pa = (x > 0) ? kDirNorth : kDirWest;
-      *pb = (x > 0) ? kDirEast : kDirSouth;
+      if (x > 0) { *pa = kDirNorth; *pb = kDirEast;  return 0; }  // 纯右 = 北+东
+      *pa = kDirSouth; *pb = kDirWest;  return 4;                 // 纯左 = 南+西
    }
-   else
+   if (ax <= ay * 0.4142f)
    {
-      *pa = (y > 0) ? kDirSouth : kDirWest;
-      *pb = (y > 0) ? kDirEast : kDirNorth;
+      if (y > 0) { *pa = kDirSouth; *pb = kDirEast;  return 2; }  // 纯下 = 南+东
+      *pa = kDirWest;  *pb = kDirNorth; return 6;                 // 纯上 = 西+北
    }
+   if (x > 0 && y < 0) { *pa = *pb = kDirNorth; return 7; }       // 右上 = 北
+   if (x > 0 && y > 0) { *pa = *pb = kDirEast;  return 1; }       // 右下 = 东
+   if (x < 0 && y > 0) { *pa = *pb = kDirSouth; return 3; }       // 左下 = 南
+   *pa = *pb = kDirWest; return 5;                                // 左上 = 西
 }
 
 VOID
@@ -839,13 +843,12 @@ PAL_JoystickSteerStep(
    VOID
 )
 /*++
-  每走一步前调用（scene.c PAL_UpdateParty 开头）：按误差累积在相邻两个
-  斜步里选这一步的方向，撞墙则换另一个沿墙滑；两个都堵就保持原选
-  （人物朝向照常更新，和原版顶墙一致）。
+  每走一步前调用（scene.c PAL_UpdateParty 开头）：按屏幕八扇区选这一步的
+  地图方向；纯横/纵在两个斜步间严格交替，斜向单步。扇区变了从 pa 重起。
 --*/
 {
-   float x, y, len, ex, ey, da, db;
-   int a, b, dir, alt, xSource, ySource;
+   float x, y, len;
+   int a, b, sector, dir;
 
    if (!s_fJoySteering || gpGlobals == NULL || gpGlobals->fInBattle) return;
    x = g_InputState.flSteerX;
@@ -855,31 +858,14 @@ PAL_JoystickSteerStep(
    x /= len;
    y /= len;
 
-   PAL_JoystickSteerPair(x, y, &a, &b);
-   s_flSteerErrX += x * 16.0f;
-   s_flSteerErrY += y * 16.0f;
-   ex = s_flSteerErrX; ey = s_flSteerErrY;
-   da = (ex - s_rgSteerDX[a]) * (ex - s_rgSteerDX[a]) + (ey - s_rgSteerDY[a]) * (ey - s_rgSteerDY[a]);
-   db = (ex - s_rgSteerDX[b]) * (ex - s_rgSteerDX[b]) + (ey - s_rgSteerDY[b]) * (ey - s_rgSteerDY[b]);
-   dir = (da <= db) ? a : b;
-   alt = (dir == a) ? b : a;
-
-   if (!gCheat.fNoClip)
+   sector = PAL_JoystickScreenSector(x, y, &a, &b);
+   if (sector != s_iSteerSector)
    {
-      xSource = PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset);
-      ySource = PAL_Y(gpGlobals->viewport) + PAL_Y(gpGlobals->partyoffset);
-      if (PAL_CheckObstacleWithRange(PAL_XY(xSource + s_rgSteerDX[dir], ySource + s_rgSteerDY[dir]), TRUE, 0, TRUE) &&
-          !PAL_CheckObstacleWithRange(PAL_XY(xSource + s_rgSteerDX[alt], ySource + s_rgSteerDY[alt]), TRUE, 0, TRUE))
-      {
-         dir = alt;   // 撞墙：沿墙滑一步，误差按实际走的扣，之后会自动补回来
-      }
+      s_iSteerSector = sector;
+      s_iSteerToggle = 0;
    }
-
-   s_flSteerErrX -= s_rgSteerDX[dir];
-   s_flSteerErrY -= s_rgSteerDY[dir];
-   // 误差别无限累积（顶墙/换方向时），钳在两步以内
-   s_flSteerErrX = SDL_clamp(s_flSteerErrX, -32.0f, 32.0f);
-   s_flSteerErrY = SDL_clamp(s_flSteerErrY, -32.0f, 32.0f);
+   dir = s_iSteerToggle ? b : a;
+   s_iSteerToggle ^= 1;
 
    s_iSteerDir = dir;
    g_InputState.prevdir = g_InputState.dir;
@@ -907,7 +893,7 @@ PAL_JoystickDebugDraw(
       L"JOY ax=%d ay=%d hat=%d", s_iRawAxisX, s_iRawAxisY, s_iRawHat);
    PAL_DrawText(buf, PAL_XY(2, 2), 15, TRUE, FALSE, TRUE);
    PAL_swprintf(buf, sizeof(buf) / sizeof(WCHAR),
-      L"x=%.2f y=%.2f dir=%d st=%d", nx, ny, s_iSteerDir, s_fJoySteering ? 1 : 0);
+      L"x=%.2f y=%.2f dir=%d sec=%d st=%d", nx, ny, s_iSteerDir, s_iSteerSector, s_fJoySteering ? 1 : 0);
    PAL_DrawText(buf, PAL_XY(2, 12), 15, TRUE, FALSE, TRUE);
 }
 #else
@@ -1054,7 +1040,7 @@ VOID
          s_fJoySteering = FALSE;
          s_iSteerDir = -1;
          s_iSteerKey = 0;
-         s_flSteerErrX = s_flSteerErrY = 0.0f;
+         s_iSteerSector = -1; s_iSteerToggle = 0;
          g_InputState.fSteer = FALSE;
          if (PAL_GetCurrDirection() == kDirUnknown)
          {
@@ -1068,7 +1054,7 @@ VOID
    if (!s_fJoySteering)
    {
       s_fJoySteering = TRUE;
-      s_flSteerErrX = s_flSteerErrY = 0.0f;
+      s_iSteerSector = -1; s_iSteerToggle = 0;
       s_iSteerKey = 0;
    }
    g_InputState.fSteer = TRUE;
@@ -1085,8 +1071,8 @@ VOID
       s_iSteerKey = key;
       g_InputState.dwKeyPress |= key;
       // 方向大变时清误差，免得先往旧方向补一步
-      s_flSteerErrX = s_flSteerErrY = 0.0f;
-      PAL_JoystickSteerPair(x, y, &a, &b);
+      s_iSteerSector = -1; s_iSteerToggle = 0;
+      PAL_JoystickScreenSector(x, y, &a, &b);
       g_InputState.prevdir = g_InputState.dir;
       g_InputState.dir = (PALDIRECTION)a;
    }
