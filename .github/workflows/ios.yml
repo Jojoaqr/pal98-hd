@@ -25,6 +25,7 @@ jobs:
         bash scripts/gengitrev
         cd ios/SDLPal
         pod install
+        xcodebuild -downloadComponent MetalToolchain
         xcodebuild -workspace SDLPal.xcworkspace -scheme SDLPal ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO -configuration Release CONFIGURATION_BUILD_DIR=/tmp/sdlpal-build
         mkdir -p Payload
         mv /tmp/sdlpal-build/SDLPal.app Payload
@@ -50,4 +51,3 @@ jobs:
         file: deploy/*
         tags: true
         draft: true
-
