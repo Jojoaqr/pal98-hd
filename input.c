@@ -929,8 +929,10 @@ PAL_JoystickEventFilter(
       }
       else if (lpEvent->jaxis.axis == 1)
       {
-         s_flJoyY = lpEvent->jaxis.value / 32767.0f;
-         g_InputState.axisY = (lpEvent->jaxis.value > 3200) ? 1 : (lpEvent->jaxis.value < -3200) ? -1 : 0;
+         // iPad 实测（2026-12-30）：上推报正值，与 SDL 通例（上为负）相反，
+         // 入口取反，内部统一为下正上负（s_flJoyY / axisY 同步）
+         s_flJoyY = -lpEvent->jaxis.value / 32767.0f;
+         g_InputState.axisY = (lpEvent->jaxis.value > 3200) ? -1 : (lpEvent->jaxis.value < -3200) ? 1 : 0;
       }
       break;
 
