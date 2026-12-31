@@ -803,6 +803,10 @@ static int   s_iHatX = 0, s_iHatY = 0;           // 十字键（-1/0/1）
 static BOOL  s_fJoySteering = FALSE;             // 摇杆/十字键正接管方向
 static float s_flSteerErrX = 0.0f, s_flSteerErrY = 0.0f;  // 想要的位移 - 实际走的位移（屏幕像素）
 static int   s_iSteerKey = 0;                    // 当前主方向对应的菜单方向键
+// 诊断版（2026-12-30）：原始轮询值，屏幕左上角显示，用户截图判符号
+static int   s_iRawAxisX = 0, s_iRawAxisY = 0;   // SDL_GetJoystickAxis(0/1) 原始值
+static int   s_iRawHat = 0;                      // SDL_GetJoystickHat(0) 原始值
+static int   s_iSteerDir = -1;                   // 最近选步 dir（PALDIRECTION，-1=无）
 
 // 四个斜步的屏幕位移，下标即 PALDIRECTION（South, West, North, East）
 static const int s_rgSteerDX[4] = { -16, -16, 16, 16 };
@@ -877,12 +881,44 @@ PAL_JoystickSteerStep(
    s_flSteerErrX = SDL_clamp(s_flSteerErrX, -32.0f, 32.0f);
    s_flSteerErrY = SDL_clamp(s_flSteerErrY, -32.0f, 32.0f);
 
+   s_iSteerDir = dir;
    g_InputState.prevdir = g_InputState.dir;
    g_InputState.dir = (PALDIRECTION)dir;
+}
+
+VOID
+PAL_JoystickDebugDraw(
+   VOID
+)
+/*++
+  诊断版：屏幕左上角小字显示原始轴值/hat/归一化 x/y/选步 dir，
+  推上/下/左/右截图即可判符号与是否丢事件。正式版删此函数与调用。
+--*/
+{
+   WCHAR buf[96];
+   float nx = 0.0f, ny = 0.0f, len;
+   if (g_InputState.fSteer)
+   {
+      len = SDL_sqrtf(g_InputState.flSteerX * g_InputState.flSteerX +
+                      g_InputState.flSteerY * g_InputState.flSteerY);
+      if (len > 0.01f) { nx = g_InputState.flSteerX / len; ny = g_InputState.flSteerY / len; }
+   }
+   PAL_swprintf(buf, sizeof(buf) / sizeof(WCHAR),
+      L"JOY ax=%d ay=%d hat=%d", s_iRawAxisX, s_iRawAxisY, s_iRawHat);
+   PAL_DrawText(buf, PAL_XY(2, 2), 15, TRUE, FALSE, TRUE);
+   PAL_swprintf(buf, sizeof(buf) / sizeof(WCHAR),
+      L"x=%.2f y=%.2f dir=%d st=%d", nx, ny, s_iSteerDir, s_fJoySteering ? 1 : 0);
+   PAL_DrawText(buf, PAL_XY(2, 12), 15, TRUE, FALSE, TRUE);
 }
 #else
 VOID
 PAL_JoystickSteerStep(
+   VOID
+)
+{
+}
+VOID
+PAL_JoystickDebugDraw(
    VOID
 )
 {
@@ -924,11 +960,15 @@ PAL_JoystickEventFilter(
       g_InputState.joystickNeedUpdate = TRUE;
       if (lpEvent->jaxis.axis == 0)
       {
+         s_iRawAxisX = lpEvent->jaxis.value;
          s_flJoyX = lpEvent->jaxis.value / 32767.0f;
          g_InputState.axisX = (lpEvent->jaxis.value > 3200) ? 1 : (lpEvent->jaxis.value < -3200) ? -1 : 0;
       }
       else if (lpEvent->jaxis.axis == 1)
       {
+         // 诊断版：恢复 SDL 通例不取反（上推应为负、下推为正），
+         // 符号对不对看屏幕左上角 ay 原始值截图
+         s_iRawAxisY = lpEvent->jaxis.value;
          s_flJoyY = lpEvent->jaxis.value / 32767.0f;
          g_InputState.axisY = (lpEvent->jaxis.value > 3200) ? 1 : (lpEvent->jaxis.value < -3200) ? -1 : 0;
       }
@@ -939,6 +979,7 @@ PAL_JoystickEventFilter(
       // 十字键：单按=屏幕横/纵向（交替斜步），斜按=斜向，和摇杆同一套八方向
       //
       g_InputState.joystickNeedUpdate = TRUE;
+      s_iRawHat = lpEvent->jhat.value;
       s_iHatX = (lpEvent->jhat.value & SDL_HAT_RIGHT) ? 1 : (lpEvent->jhat.value & SDL_HAT_LEFT) ? -1 : 0;
       s_iHatY = (lpEvent->jhat.value & SDL_HAT_DOWN) ? 1 : (lpEvent->jhat.value & SDL_HAT_UP) ? -1 : 0;
       break;
@@ -976,12 +1017,30 @@ VOID
 
 --*/
 {
-   float x = s_flJoyX, y = s_flJoyY;
-   float len = SDL_sqrtf(x * x + y * y);
+   float x, y, len;
    int key, a, b;
 
-   // 径向死区 0.35（回中 0.28 才松开，防抖）；摇杆没推时用十字键
-   if (len < (s_fJoySteering && s_iHatX == 0 && s_iHatY == 0 ? 0.28f : 0.35f))
+   // 诊断版：每帧轮询原始轴/hat，不靠事件残留（事件丢了也不会卡方向/没反应）
+   if (g_pJoy != NULL)
+   {
+      s_iRawAxisX = SDL_GetJoystickAxis(g_pJoy, 0);
+      s_iRawAxisY = SDL_GetJoystickAxis(g_pJoy, 1);
+      s_flJoyX = s_iRawAxisX / 32767.0f;
+      s_flJoyY = s_iRawAxisY / 32767.0f;
+      g_InputState.axisX = (s_iRawAxisX > 3200) ? 1 : (s_iRawAxisX < -3200) ? -1 : 0;
+      g_InputState.axisY = (s_iRawAxisY > 3200) ? 1 : (s_iRawAxisY < -3200) ? -1 : 0;
+      if (SDL_GetNumJoystickHats(g_pJoy) > 0)
+      {
+         s_iRawHat = SDL_GetJoystickHat(g_pJoy, 0);
+         s_iHatX = (s_iRawHat & SDL_HAT_RIGHT) ? 1 : (s_iRawHat & SDL_HAT_LEFT) ? -1 : 0;
+         s_iHatY = (s_iRawHat & SDL_HAT_DOWN) ? 1 : (s_iRawHat & SDL_HAT_UP) ? -1 : 0;
+      }
+   }
+   x = s_flJoyX; y = s_flJoyY;
+   len = SDL_sqrtf(x * x + y * y);
+
+   // 径向死区 0.25（回中 0.18 才松开，防抖）；摇杆没推时用十字键
+   if (len < (s_fJoySteering && s_iHatX == 0 && s_iHatY == 0 ? 0.18f : 0.25f))
    {
       x = (float)s_iHatX;
       y = (float)s_iHatY;
@@ -993,6 +1052,7 @@ VOID
       if (s_fJoySteering)
       {
          s_fJoySteering = FALSE;
+         s_iSteerDir = -1;
          s_iSteerKey = 0;
          s_flSteerErrX = s_flSteerErrY = 0.0f;
          g_InputState.fSteer = FALSE;
