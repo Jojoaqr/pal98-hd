@@ -1229,7 +1229,9 @@ PAL_UpdateParty(
       float ax = g_InputState.flSteerX, ay = g_InputState.flSteerY;
       if (ax < 0) ax = -ax;
       if (ay < 0) ay = -ay;
-      if (ay <= ax * 0.4142f || ax <= ay * 0.4142f) nSteps = 2;
+      // 死区内不走半步（零向量时 ay<=ax*0.4142 恒真，旧版会误判纯横）
+      if ((ax > 0.18f || ay > 0.18f) &&
+          (ay <= ax * 0.4142f || ax <= ay * 0.4142f)) nSteps = 2;
    }
 
    for (iStep = 0; iStep < nSteps; iStep++)
@@ -1263,10 +1265,11 @@ PAL_UpdateParty(
          float ax = g_InputState.flSteerX, ay = g_InputState.flSteerY;
          if (ax < 0) ax = -ax;
          if (ay < 0) ay = -ay;
-         if (ax >= ay * 2.0f)
+         if (ay <= ax * 0.4142f)
             gpGlobals->wPartyDirection = (g_InputState.flSteerX > 0) ? kDirEast : kDirWest;
-         else if (ay >= ax * 2.0f)
+         else if (ax <= ay * 0.4142f)
             gpGlobals->wPartyDirection = (g_InputState.flSteerY > 0) ? kDirSouth : kDirNorth;
+         // 斜向扇区朝向就是移动方向，不随交替翻面
       }
 
       //
@@ -1292,14 +1295,17 @@ PAL_UpdateParty(
       //
       // Player will actually be moved. Store trail.
       //
-      for (i = 3; i >= 0; i--)
+      // 半步只在第一步记 trail，否则跟随队员间距被压成半步、位置交替抖
+      if (iStep == 0)
       {
-         gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
+         for (i = 3; i >= 0; i--)
+         {
+            gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
+         }
+         gpGlobals->rgTrail[0].wDirection = g_InputState.dir;
+         gpGlobals->rgTrail[0].x = xSource;
+         gpGlobals->rgTrail[0].y = ySource;
       }
-
-      gpGlobals->rgTrail[0].wDirection = g_InputState.dir;
-      gpGlobals->rgTrail[0].x = xSource;
-      gpGlobals->rgTrail[0].y = ySource;
 
       //
       // Move the viewport

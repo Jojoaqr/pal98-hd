@@ -854,11 +854,46 @@ PAL_JoystickSteerStep(
    x = g_InputState.flSteerX;
    y = g_InputState.flSteerY;
    len = SDL_sqrtf(x * x + y * y);
-   if (len < 0.01f) return;
+   if (len < 0.18f)
+   {
+      // 无输入/死区内绝不移动：清掉残留方向（旧版零向量扇区默认判左，
+      // 且 return 不清 dir，人物会自己一直往左走）
+      s_fJoySteering = FALSE;
+      s_iSteerDir = -1;
+      s_iSteerKey = 0;
+      s_iSteerSector = -1; s_iSteerToggle = 0;
+      g_InputState.fSteer = FALSE;
+      g_InputState.flSteerX = 0.0f;
+      g_InputState.flSteerY = 0.0f;
+      g_InputState.prevdir = g_InputState.dir;
+      g_InputState.dir = (PALDIRECTION)PAL_GetCurrDirection();
+      return;
+   }
    x /= len;
    y /= len;
 
    sector = PAL_JoystickScreenSector(x, y, &a, &b);
+   // 扇区切换防抖：角度在分界附近 5 度内保持旧扇区，免得方向来回跳
+   if (s_iSteerSector >= 0 && sector != s_iSteerSector)
+   {
+      static const int rgA[8] = { kDirNorth, kDirEast, kDirSouth, kDirSouth,
+                                  kDirSouth, kDirWest, kDirWest, kDirNorth };
+      static const int rgB[8] = { kDirEast, kDirEast, kDirEast, kDirSouth,
+                                  kDirWest, kDirWest, kDirNorth, kDirNorth };
+      float ang = SDL_atan2f(y, x) * 57.29578f;
+      float center = s_iSteerSector * 45.0f;
+      float diff;
+      if (ang < 0) ang += 360.0f;
+      diff = ang - center;
+      if (diff > 180.0f) diff -= 360.0f;
+      if (diff < -180.0f) diff += 360.0f;
+      if (diff < 0) diff = -diff;
+      if (diff < 27.5f)
+      {
+         sector = s_iSteerSector;
+         a = rgA[sector]; b = rgB[sector];
+      }
+   }
    if (sector != s_iSteerSector)
    {
       s_iSteerSector = sector;
@@ -1007,6 +1042,13 @@ VOID
    int key, a, b;
 
    // 诊断版：每帧轮询原始轴/hat，不靠事件残留（事件丢了也不会卡方向/没反应）
+   if (g_pJoy == NULL)
+   {
+      // 手柄不在/断开：清掉旧轴值，否则残留的左推会让人物自己走
+      s_iRawAxisX = s_iRawAxisY = s_iRawHat = 0;
+      s_flJoyX = s_flJoyY = 0.0f;
+      s_iHatX = s_iHatY = 0;
+   }
    if (g_pJoy != NULL)
    {
       s_iRawAxisX = SDL_GetJoystickAxis(g_pJoy, 0);
@@ -1042,11 +1084,10 @@ VOID
          s_iSteerKey = 0;
          s_iSteerSector = -1; s_iSteerToggle = 0;
          g_InputState.fSteer = FALSE;
-         if (PAL_GetCurrDirection() == kDirUnknown)
-         {
-            g_InputState.prevdir = g_InputState.dir;
-            g_InputState.dir = kDirUnknown;
-         }
+         g_InputState.flSteerX = 0.0f;
+         g_InputState.flSteerY = 0.0f;
+         g_InputState.prevdir = g_InputState.dir;
+         g_InputState.dir = (PALDIRECTION)PAL_GetCurrDirection();
       }
       return;
    }
