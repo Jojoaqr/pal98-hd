@@ -907,39 +907,9 @@ PAL_JoystickSteerStep(
    g_InputState.dir = (PALDIRECTION)dir;
 }
 
-VOID
-PAL_JoystickDebugDraw(
-   VOID
-)
-/*++
-  诊断版：屏幕左上角小字显示原始轴值/hat/归一化 x/y/选步 dir，
-  推上/下/左/右截图即可判符号与是否丢事件。正式版删此函数与调用。
---*/
-{
-   WCHAR buf[96];
-   float nx = 0.0f, ny = 0.0f, len;
-   if (g_InputState.fSteer)
-   {
-      len = SDL_sqrtf(g_InputState.flSteerX * g_InputState.flSteerX +
-                      g_InputState.flSteerY * g_InputState.flSteerY);
-      if (len > 0.01f) { nx = g_InputState.flSteerX / len; ny = g_InputState.flSteerY / len; }
-   }
-   PAL_swprintf(buf, sizeof(buf) / sizeof(WCHAR),
-      L"JOY ax=%d ay=%d hat=%d", s_iRawAxisX, s_iRawAxisY, s_iRawHat);
-   PAL_DrawText(buf, PAL_XY(2, 2), 15, TRUE, FALSE, TRUE);
-   PAL_swprintf(buf, sizeof(buf) / sizeof(WCHAR),
-      L"x=%.2f y=%.2f dir=%d sec=%d st=%d", nx, ny, s_iSteerDir, s_iSteerSector, s_fJoySteering ? 1 : 0);
-   PAL_DrawText(buf, PAL_XY(2, 12), 15, TRUE, FALSE, TRUE);
-}
 #else
 VOID
 PAL_JoystickSteerStep(
-   VOID
-)
-{
-}
-VOID
-PAL_JoystickDebugDraw(
    VOID
 )
 {

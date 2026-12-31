@@ -585,7 +585,6 @@ PAL_MakeScene(
    PAL_ShowSearchTriggerRange();
 #endif
 
-   PAL_JoystickDebugDraw();   // 诊断版：左上角手柄原始值（正式版删）
 
    //
    // Check if we need to fade in.

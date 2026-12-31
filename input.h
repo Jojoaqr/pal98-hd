@@ -82,11 +82,6 @@ PAL_JoystickSteerStep(
 );
 
 VOID
-PAL_JoystickDebugDraw(
-   VOID
-);
-
-VOID
 PAL_ProcessEvent(
    VOID
 );
